@@ -2,7 +2,7 @@ name: Build NEBULA HUB PKG
 
 on:
   push:
-    branches: [main, fix/ps4-pkg-build]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
