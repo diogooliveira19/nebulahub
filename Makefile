@@ -1,19 +1,13 @@
-# ─────────────────────────────────────────────────────────────
-#  NEBULA HUB — Makefile
-#  Designed to run INSIDE the official OpenOrbis Docker container:
-#    docker run --rm -w /workspace -v "$(pwd)":/workspace \
-#      openorbisofficial/toolchain:latest make
-#
-#  Inside that container, OO_PS4_TOOLCHAIN is already set and
-#  clang/clang++/lld are already on PATH with the correct PS4
-#  musl libc + libc++ + SDL2 + PS4 stub libraries pre-built.
-# ─────────────────────────────────────────────────────────────
-
 TARGET      := x86_64-pc-freebsd12-elf
 OO          := $(OO_PS4_TOOLCHAIN)
 
 CXX         := clang++
-LD          := clang++
+LD          := ld.lld
+TOOLS       := $(OO)/bin/linux
+TITLE       := NEBULA HUB
+TITLE_ID    := NEBU00001
+CONTENT_ID  := IV0000-$(TITLE_ID)_00-NEBULAHUB0000001
+VERSION     := 01.00
 
 CXXFLAGS := \
     -Iinclude \
@@ -36,28 +30,12 @@ CXXFLAGS := \
     -rtlib=compiler-rt \
     --unwindlib=libunwind
 
-LDFLAGS := \
-    --target=$(TARGET) \
-    -fuse-ld=lld \
-    -isysroot $(OO) \
-    -nostartfiles \
-    -nodefaultlibs \
-    --unwindlib=libunwind \
-    -Wl,--eh-frame-hdr \
-    -Wl,-pie \
-    -Wl,-z,max-page-size=0x4000 \
-    -Wl,-z,relro \
-    -Wl,--script=$(OO)/link.x \
-    -L$(OO)/lib
-
-# crt1.o/crti.o go first, crtn.o goes last — confirmed to exist in $(OO)/lib
-# (crtbegin.o/crtend.o do NOT exist in this toolchain, so we bypass clang's
-# automatic GCC-style startup-file insertion entirely with -nostartfiles
-# above, and place only the three real files ourselves, in order)
-CRT_START := $(OO)/lib/crt1.o $(OO)/lib/crti.o
-CRT_END   := $(OO)/lib/crtn.o
+LDFLAGS := -m elf_x86_64 -pie --script $(OO)/link.x --eh-frame-hdr -L$(OO)/lib
 
 LIBS := \
+    -lc \
+    -lkernel \
+    -lc++ \
     -lSDL2 \
     -lSDL2_image \
     -lSceNet \
@@ -69,10 +47,7 @@ LIBS := \
     -lSceUserService \
     -lSceSystemService \
     -lSceVideoOut \
-    -lpthread \
-    -lkernel \
-    -lc \
-    -lc++
+    -lpthread
 
 SRCS := \
     src/main.cpp \
@@ -85,23 +60,39 @@ SRCS := \
 
 OBJS := $(SRCS:.cpp=.o)
 
-.PHONY: all clean eboot fself gp4 pkg
+.PHONY: all clean
 
-all: eboot.bin
-	@echo "eboot.bin built — GP4/PKG step handled separately until the real tool syntax is confirmed."
+all: nebulahub.pkg
+
+nebulahub.pkg: project.gp4
+	$(TOOLS)/PkgTool.Core pkg_build $< .
+	mv $(CONTENT_ID).pkg $@
+
+project.gp4: eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png
+	$(TOOLS)/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$^"
+
+sce_sys/param.sfo: Makefile
+	rm -f $@
+	$(TOOLS)/PkgTool.Core sfo_new $@
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value gd
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)'
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(TITLE)'
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
+	$(TOOLS)/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
 
 %.o: %.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 eboot.elf: $(OBJS)
-	$(LD) $(LDFLAGS) $(CRT_START) $(OBJS) $(LIBS) $(CRT_END) -o $@
+	$(LD) $(OBJS) -o $@ $(LDFLAGS) $(LIBS) $(OO)/lib/crt1.o
 
 eboot.bin: eboot.elf
-	$(OO)/bin/linux/create-eboot \
-	    -in eboot.elf \
-	    -out eboot.bin \
-	    -paid 0x3800000000000011 \
-	    -ptype fake
+	$(TOOLS)/create-fself -in=$< -out=eboot.oelf --eboot "$@" --paid 0x3800000000000011
 
 clean:
-	rm -f $(OBJS) eboot.elf eboot.bin project.gp4
+	rm -f $(OBJS) eboot.elf eboot.oelf eboot.bin project.gp4 sce_sys/param.sfo nebulahub.pkg
